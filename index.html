@@ -32,7 +32,7 @@
    <div class="wave-tools">
     <button class="small" id="playSample">▶ Preview</button><button class="small" id="stopSample">■ Stop</button><span class="grow"></span>
     <label class="field">Slices <select id="sliceCount"><option>4</option><option selected>8</option><option>16</option><option>32</option></select></label>
-    <button class="small" id="autoSlice">Grid chop</button><button class="small primary" id="autoChopAssign">Auto chop + assign</button><button class="small" id="clearMarkers">Clear markers</button>
+    <button class="small" id="autoSlice">Grid chop</button><button class="small" id="transientChop">Transient chop</button><button class="small primary" id="autoChopAssign">Auto chop + assign</button><button class="small" id="clearMarkers">Clear markers</button>
    </div>
    <div class="zoom-controls"><span class="eyebrow">ZOOM</span><button class="small" id="zoomOut" aria-label="Zoom out">−</button><input id="waveZoom" type="range" min="1" max="16" step=".25" value="1"><button class="small" id="zoomIn" aria-label="Zoom in">＋</button><span class="zoom-readout" id="zoomReadout">1.0×</span><span class="eyebrow">PAN</span><input id="wavePan" type="range" min="0" max="1000" value="0" aria-label="Pan waveform"></div>
    <div class="wave-tools">
@@ -157,6 +157,45 @@ function renderPads(){const el=$('pads');el.innerHTML='';pads.forEach((p,i)=>{co
 function assignSliceToPad(sliceIndex,padIndex){const s=activeSample();if(!s)return;const b=boundaries();if(sliceIndex>=b.length-1)return;pads[padIndex]={sampleId:s.id,start:b[sliceIndex],end:b[sliceIndex+1],name:s.name.replace(/\.[^.]+$/,'')+' '+(sliceIndex+1),volume:1,pitch:0,reverse:false,loop:false,choke:false};renderPads();}
 function openPadEditor(i){const p=pads[i];if(!p)return;const pitch=prompt('Pad pitch in semitones (-24 to +24):',p.pitch||0);if(pitch===null)return;p.pitch=Math.max(-24,Math.min(24,+pitch||0));const vol=prompt('Pad volume (0 to 1):',p.volume??1);if(vol!==null)p.volume=Math.max(0,Math.min(1,+vol||0));const rev=confirm('Reverse this pad?');p.reverse=rev;renderPads();}
 function equalChop(){const s=activeSample();if(!s)return;const n=+$('sliceCount').value;markers=Array.from({length:n-1},(_,i)=>s.duration*(i+1)/n);selectedSlice=0;drawWave();renderSlices();toast('Chopped into '+n+' slices');}
+function transientChop(){
+ const s=activeSample();if(!s){toast('Import a sample first');return;}
+ const data=s.buffer.getChannelData(0),sr=s.buffer.sampleRate;
+ const frame=Math.max(64,Math.floor(sr*.005)),hop=frame;
+ const rms=[];
+ for(let start=0;start<data.length;start+=hop){
+  let sum=0,count=Math.min(frame,data.length-start);
+  for(let j=0;j<count;j++){const v=data[start+j];sum+=v*v;}
+  rms.push(Math.sqrt(sum/Math.max(1,count)));
+ }
+ const flux=new Float32Array(rms.length);
+ let maxFlux=0;
+ for(let i=2;i<rms.length-1;i++){
+  const rise=Math.max(0,rms[i]-rms[i-2]);
+  flux[i]=rise;
+  if(rise>maxFlux)maxFlux=rise;
+ }
+ const minGap=Math.max(8,Math.round(.075/(hop/sr)));
+ const threshold=Math.max(.0015,maxFlux*.075);
+ const candidates=[];
+ for(let i=2;i<flux.length-1;i++){
+  if(flux[i]<threshold||rms[i]<.008)continue;
+  if(flux[i]>=flux[i-1]&&flux[i]>flux[i+1]){
+   const t=i*hop/sr;
+   if(t>.025&&t<s.duration-.025)candidates.push({t,strength:flux[i]});
+  }
+ }
+ candidates.sort((a,b)=>b.strength-a.strength);
+ const wanted=Math.max(1,(+$('sliceCount').value||8)-1),chosen=[];
+ for(const candidate of candidates){
+  if(chosen.every(x=>Math.abs(x.t-candidate.t)>=minGap*hop/sr)){
+   chosen.push(candidate);if(chosen.length>=wanted)break;
+  }
+ }
+ if(!chosen.length){toast('No clear transients detected — try Grid chop');return;}
+ markers=chosen.map(x=>x.t).sort((a,b)=>a-b);selectedSlice=0;
+ drawWave();renderSlices();
+ toast('Detected '+(markers.length+1)+' slices from transients');
+}
 function assignAll(){const s=activeSample();if(!s)return;const b=boundaries();for(let i=0;i<Math.min(16,b.length-1);i++)assignSliceToPad(i,i);renderPads();toast('Assigned '+Math.min(16,b.length-1)+' slices to pads');}
 function renderFxToggles(){document.querySelectorAll('[data-fx]').forEach(b=>b.classList.toggle('enabled',fx[b.dataset.fx]));}
 function updateFxParam(input){const key=input.dataset.param,val=+input.value;const out=$(key+'Val');if(out){out.textContent=key==='cutoff'?(val>=1000?(val/1000).toFixed(1)+'k':val+'Hz'):key==='delayTime'?Math.round(val*1000)+'ms':key==='decay'?val.toFixed(1)+'s':Math.round(val*100)+'%';}if(ctx&&fxNodes.filter){if(key==='cutoff')fxNodes.filter.frequency.setTargetAtTime(val,ctx.currentTime,.012);if(key==='delayTime')fxNodes.delay.delayTime.setTargetAtTime(val,ctx.currentTime,.012);if(key==='feedback')fxNodes.feedback.gain.setTargetAtTime(val,ctx.currentTime,.012);if(key==='reverbWet')fxNodes.reverbWet.gain.setTargetAtTime(fx.reverb?val:0,ctx.currentTime,.012);if(key==='decay')fxNodes.convolver.buffer=makeImpulse(val);if(key==='driveAmount')fxNodes.drive.curve=makeCurve(fx.drive?val:0);}}
@@ -179,7 +218,7 @@ $('dropzone').onclick=()=>$('fileInput').click();$('dropzone').ondragover=e=>{e.
 $('waveWrap').ondragover=e=>e.preventDefault();$('waveWrap').ondrop=e=>{e.preventDefault();importFiles(e.dataTransfer.files);};
 $('waveZoom').oninput=e=>{waveZoom=+e.target.value;const s=activeSample();if(s)waveOffset=Math.min(waveOffset,Math.max(0,s.duration-s.duration/waveZoom));$('zoomReadout').textContent=waveZoom.toFixed(1)+'×';$('wavePan').value=String(Math.round(waveOffset/Math.max(.001,(s?s.duration-s.duration/waveZoom:1))*1000));drawWave();};$('wavePan').oninput=e=>{const s=activeSample();if(!s)return;waveOffset=(s.duration-s.duration/waveZoom)*(+e.target.value/1000);drawWave();};$('zoomIn').onclick=()=>{$('waveZoom').value=Math.min(16,waveZoom+.5);$('waveZoom').dispatchEvent(new Event('input'));};$('zoomOut').onclick=()=>{$('waveZoom').value=Math.max(1,waveZoom-.5);$('waveZoom').dispatchEvent(new Event('input'));};
 $('wave').onclick=e=>{const s=activeSample();if(!s)return;const r=e.currentTarget.getBoundingClientRect();const visible=s.duration/waveZoom,start=Math.max(0,Math.min(s.duration-visible,waveOffset));let t=start+(e.clientX-r.left)/r.width*visible;if($('snap').value==='beat'){const beat=60/(+$('tempo').value||120);t=Math.round(t/beat)*beat;}t=Math.max(.005,Math.min(s.duration-.005,t));markers.push(t);markers.sort((a,b)=>a-b);selectedSlice=markers.filter(m=>m<t).length;drawWave();renderSlices();};
-$('autoSlice').onclick=equalChop;$('autoChopAssign').onclick=()=>{if(!activeSample()){toast('Import a sample first');return;}equalChop();assignAll();toast('Auto-chopped and assigned slices to pads');};$('clearMarkers').onclick=()=>{markers=[];selectedSlice=0;drawWave();renderSlices();};$('assignSlices').onclick=assignAll;$('clearPads').onclick=()=>{pads=Array(16).fill(null);renderPads();};
+$('autoSlice').onclick=equalChop;$('transientChop').onclick=transientChop;$('autoChopAssign').onclick=()=>{if(!activeSample()){toast('Import a sample first');return;}transientChop();if(!markers.length)return;assignAll();toast('Transient slices assigned to pads');};$('clearMarkers').onclick=()=>{markers=[];selectedSlice=0;drawWave();renderSlices();};$('assignSlices').onclick=assignAll;$('clearPads').onclick=()=>{pads=Array(16).fill(null);renderPads();};
 $('playSample').onclick=preview;$('stopSample').onclick=stopAllAudio;$('recordBtn').onclick=startRecording;$('stopRecord').onclick=stopRecording;$('saveBtn').onclick=saveProject;$('exportBtn').onclick=()=>{if(isRecording){toast('Stop recording before exporting');return;}exportCurrent();};
 $('masterVol').oninput=e=>{if(masterGain)masterGain.gain.setTargetAtTime(+e.target.value,ctx.currentTime,.01);};
 $('fxGrid').addEventListener('click',e=>{const b=e.target.closest('[data-fx]');if(!b)return;const k=b.dataset.fx;fx[k]=!fx[k];b.classList.toggle('enabled',fx[k]);if(ctx)syncFx();});

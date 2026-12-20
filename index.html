@@ -139,7 +139,10 @@ const reverseCache=new WeakMap();
 function reverseBuffer(buf){if(reverseCache.has(buf))return reverseCache.get(buf);const out=ctx.createBuffer(buf.numberOfChannels,buf.length,buf.sampleRate);for(let c=0;c<buf.numberOfChannels;c++){const a=buf.getChannelData(c),b=out.getChannelData(c);for(let i=0,j=a.length-1;i<a.length;i++,j--)b[i]=a[j];}reverseCache.set(buf,out);return out;}
 function triggerPad(i){if(!ctx){initAudio().then(()=>triggerPad(i));return;}const pad=pads[i];if(!pad){toast('Assign a slice to this pad first');return;}const sample=samples.find(s=>s.id===pad.sampleId);if(!sample)return;const start=Math.max(0,Math.min(sample.buffer.duration,pad.start)),end=Math.max(start+.005,Math.min(sample.buffer.duration,pad.end));if(end<=start)return;
  if(pad.choke){for(const v of [...voices])if(v.padIndex!==i){try{v.gain.gain.setTargetAtTime(0,ctx.currentTime,.003);v.source.stop(ctx.currentTime+.015);}catch{}}}
- if((currentMode==='loop'&&pad.activeVoice)||(currentMode==='gate'&&pad.gateVoice)){try{(pad.activeVoice||pad.gateVoice).source.stop();}catch{}}const v=makeVoice(sample.buffer,start,end,i,Math.pow(2,(pad.pitch||0)/12),!!pad.reverse);if(v){pad.activeVoice=v;if(currentMode==='gate')pad.gateVoice=v;}
+ // Retrigger this pad: stop every previous voice from the same pad before starting at the slice beginning.
+ for(const previous of [...voices])if(previous.padIndex===i){try{previous.gain.gain.cancelScheduledValues(ctx.currentTime);previous.gain.gain.setValueAtTime(previous.gain.gain.value,ctx.currentTime);previous.gain.gain.linearRampToValueAtTime(0,ctx.currentTime+.006);previous.source.stop(ctx.currentTime+.008);}catch{}}
+ pad.activeVoice=null;pad.gateVoice=null;
+ const v=makeVoice(sample.buffer,start,end,i,Math.pow(2,(pad.pitch||0)/12),!!pad.reverse);if(v){pad.activeVoice=v;if(currentMode==='gate')pad.gateVoice=v;}
  const el=document.querySelector('[data-pad="'+i+'"]');if(el){el.classList.add('active');setTimeout(()=>el.classList.remove('active'),110);}
 }
 function stopPad(i){const p=pads[i];if(p&&(currentMode==='gate'||currentMode==='loop')){const v=p.gateVoice||p.activeVoice;if(v){try{v.source.stop();}catch{}}p.gateVoice=null;p.activeVoice=null;}}
